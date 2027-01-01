@@ -19,7 +19,8 @@ const {chromium} = require('playwright');
   }
   browser=await chromium.launch({headless:true,channel:'msedge'});
   const context=await browser.newContext({serviceWorkers:'block'});
-  await context.route('**/offline-v34.js',route=>route.fulfill({status:200,contentType:'text/javascript',body:'window.offlineShellReady=Promise.resolve();'}));
+  await context.route('**/offline-v35.js',route=>route.fulfill({status:200,contentType:'text/javascript',body:'window.offlineShellReady=Promise.resolve();'}));
+  const testedWeeks=[];
   for(const width of [390,1440]){
    const page=await context.newPage();await page.setViewportSize({width,height:844});
    const errors=[];page.on('pageerror',error=>errors.push(error.message));
@@ -33,15 +34,15 @@ const {chromium} = require('playwright');
    await page.waitForFunction(()=>document.querySelector('#menu-status').textContent==='');
    if(width===1440){await page.locator('#menu-next').click();await page.waitForFunction(()=>document.querySelector('#menu-status').textContent==='')}
    await page.locator('#menu-days textarea').first().waitFor();
+   testedWeeks.push(await page.evaluate(()=>menuKey(menuWeek)));
    assert.equal(await page.locator('#menu-days textarea').count(),7);
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
    await page.locator('#menu-days textarea').first().fill(`Pork butt + baked beans ${width}`);
    await page.locator('#menu-snacks').fill('Grapes\nCarrots and hummus');
    await page.locator('#menu-lunches').fill('Chicken + rice');
    await page.locator('#menu-sweet-treats').fill('Ice cream bars');
-   page.once('dialog',dialog=>dialog.dismiss());
-   await page.locator('#menu-next').click();
-   assert.equal(await page.locator('#menu-days textarea').first().inputValue(),`Pork butt + baked beans ${width}`);
+   await page.getByText('Saved automatically for both of you.').waitFor();
+   assert.equal(await page.locator('#menu-form').isVisible(),true);
    await page.getByRole('button',{name:'Save weekly menu'}).click();
    await page.getByText('Saved for this week.').waitFor();
    assert.equal(await page.locator('#menu-display').isVisible(),true);
@@ -68,6 +69,23 @@ const {chromium} = require('playwright');
    await page.locator('#menu-days textarea').first().waitFor();
    assert.equal(await page.locator('#menu-days textarea').first().inputValue(),'');
    assert.equal(await page.locator('#menu-display').isVisible(),false);
+   if(width===1440){
+    let releaseSave;
+    const heldSave=new Promise(resolve=>{releaseSave=resolve});
+    await page.route('**/api/weekly-menu',async route=>{
+     if(route.request().method()==='POST')await heldSave;
+     await route.continue();
+    });
+    await page.locator('#menu-days textarea').first().fill('First draft');
+    await page.getByRole('button',{name:'Save weekly menu'}).click();
+    await page.getByText('Saving…').waitFor();
+    await page.locator('#menu-days textarea').first().fill('Newer draft');
+    releaseSave();
+    await page.waitForFunction(()=>!document.querySelector('#menu-form button[type=submit]').disabled);
+    await page.getByText('Saved automatically for both of you.').waitFor();
+    assert.equal(await page.locator('#menu-form').isVisible(),true);
+    assert.equal(await page.locator('#menu-days textarea').first().inputValue(),'Newer draft');
+   }
    assert.deepEqual(errors,[]);
    await page.close();
   }
@@ -87,15 +105,16 @@ const {chromium} = require('playwright');
   assert.equal(await narrow.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await narrow.close();
   const deepLink=await context.newPage();
-  await deepLink.goto(`http://127.0.0.1:${port}/menu?week=2026-10-31`);
+  await deepLink.goto(`http://127.0.0.1:${port}/menu?week=${testedWeeks[1]}`);
   await deepLink.locator('#menu-display').waitFor({state:'visible'});
-  assert.equal(await deepLink.evaluate(()=>menuKey(menuWeek)),'2026-10-31');
+  assert.equal(await deepLink.evaluate(()=>menuKey(menuWeek)),testedWeeks[1]);
   await deepLink.locator('#menu-next').click();
   await deepLink.waitForFunction(()=>document.querySelector('#menu-status').textContent==='');
-  assert.match(deepLink.url(),/\?week=2026-11-07$/);
+  const followingWeek=await deepLink.evaluate(()=>menuKey(menuWeek));
+  assert.ok(deepLink.url().endsWith('?week='+followingWeek));
   await deepLink.reload();
   await deepLink.locator('#menu-display').waitFor({state:'visible'});
-  assert.equal(await deepLink.evaluate(()=>menuKey(menuWeek)),'2026-11-07');
+  assert.equal(await deepLink.evaluate(()=>menuKey(menuWeek)),followingWeek);
   await deepLink.close();
   console.log('Weekly menu browser check passed at 390px and 1440px.');
  }finally{

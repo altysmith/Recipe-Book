@@ -8,14 +8,19 @@ const RECIPE_TEXT_DRAFT_KEY='recipe-text-draft-v1';
 let recipeSaveTimer=null, recipeSavePromise=Promise.resolve(), recipeEditVersion=0, recipeSavedVersion=0;
 let recipeEditorToken=0, recipeDraftStored=false;
 const recipeDraftOwner=crypto.randomUUID();
-let menuWeek=null, menuDirty=false;
+const APP_VERSION='recipe-shell-v35';
+$('#site-version').textContent='Website v35 · January 1, 2027';
+$('#site-version').dataset.version=APP_VERSION;
+const MENU_DRAFT_PREFIX='weekly-menu-draft-v1:';
+let menuWeek=null, menuDirty=false, menuEditVersion=0, menuDraftStored=false;
+let menuSaveTimer=null, menuSavePromise=Promise.resolve();
 let groceryItems=[], groceryBusy=false, groceryDraftDirty=false;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function message(text){const inEditor=!$('#editor').hidden;$('#status').textContent=inEditor?'':text;$('#import-status').textContent=inEditor?text:''}
 class AccessRedirect extends Error{}
 const redirected=r=>r.type==='opaqueredirect'||(r.status>=300&&r.status<400);
 async function recoverAccess(error){
- if($('#editor').hidden===false||dirty)return false;
+ if($('#editor').hidden===false||dirty||menuDirty||groceryDraftDirty)return false;
  let expired=error instanceof AccessRedirect;
  if(!expired){
   try{expired=redirected(await fetch('/health',{redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(5000)}))}catch{}
@@ -117,7 +122,7 @@ function restoreImportTextDraft(){
  message('Your typed recipe draft was restored from this device.');
 }
 function clearImportTextDraft(){try{localStorage.removeItem(RECIPE_TEXT_DRAFT_KEY)}catch{}recipeDraftStored=false}
-function show(id){if(dirty&&!recipeDraftStored&&!confirm('Leave without saving your recipe changes?'))return false;if(menuDirty&&id!=='menu'&&!confirm('Leave without saving your weekly menu?'))return false;if(groceryDraftDirty&&id!=='groceries'&&!confirm('Leave without saving your grocery draft?'))return false;if(dirty&&recipeReadyToSave()){clearTimeout(recipeSaveTimer);queueRecipeSave().catch(()=>{})}if(activeVideoJob)stopVideoJob();importEpoch++;dirty=false;if(id!=='menu')menuDirty=false;if(id!=='groceries'){groceryDraftDirty=false;$('#grocery-input').value='';$('#grocery-save').disabled=true;}document.body.dataset.view=id;['library','detail','editor','menu','groceries'].forEach(x=>$('#'+x).hidden=x!==id);if(id==='editor'||id==='detail')document.querySelectorAll('[data-nav]').forEach(b=>b.removeAttribute('aria-current'));message('');window.scrollTo(0,0);return true}
+function show(id){if(dirty&&!recipeDraftStored&&!confirm('Leave without saving your recipe changes?'))return false;if(menuDirty&&!menuDraftStored&&id!=='menu'&&!confirm('Leave without saving your weekly menu?'))return false;if(groceryDraftDirty&&id!=='groceries'&&!confirm('Leave without saving your grocery draft?'))return false;if(dirty&&recipeReadyToSave()){clearTimeout(recipeSaveTimer);queueRecipeSave().catch(()=>{})}if(menuDirty&&id!=='menu')queueMenuSave().catch(()=>{});if(activeVideoJob)stopVideoJob();importEpoch++;dirty=false;if(id!=='menu')menuDirty=false;if(id!=='groceries'){groceryDraftDirty=false;$('#grocery-input').value='';$('#grocery-save').disabled=true;}document.body.dataset.view=id;['library','detail','editor','menu','groceries'].forEach(x=>$('#'+x).hidden=x!==id);if(id==='editor'||id==='detail')document.querySelectorAll('[data-nav]').forEach(b=>b.removeAttribute('aria-current'));message('');window.scrollTo(0,0);return true}
 function hasRecipePhoto(r){return typeof r.photo==='string'&&/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(r.photo)}
 function recipeImage(r){if(hasRecipePhoto(r))return `<img src="${r.photo}" alt="${esc(r.title)}">`;return r.id==='juicy-smoked-turkey-breast'?'<img src="/assets/turkey.png" alt="Smoked turkey breast from the original recipe">':'<span aria-hidden="true">✳</span>'}
 function pdfLink(r){return r.original_pdf?'/'+r.original_pdf.split('/').map(encodeURIComponent).join('/'):null}
@@ -130,12 +135,13 @@ async function load(){
   recipes=fresh;
   connectionNotice(false);
   try{sessionStorage.removeItem('recipe-access-recovery')}catch{}
-  try{
+  // Preparing offline storage must never prevent a dated menu from opening.
+  void (async()=>{try{
    await offlineShellReady;
    snapshot={recipes:fresh,savedAt:new Date().toISOString()};
    await recipeStorage.set('snapshot',snapshot);
    $('#offline-state').textContent='Saved on this device · Updated '+new Date(snapshot.savedAt).toLocaleString();
-  }catch{$('#offline-state').textContent='Recipes loaded online. Offline storage is unavailable or full.'}
+  }catch{$('#offline-state').textContent='Recipes loaded online. Offline storage is unavailable or full.'}})();
  }catch(error){
   if(await recoverAccess(error))return;
   connectionNotice(true);
@@ -291,36 +297,86 @@ function renderMenuDisplay(menu){
  $('#menu-display-content').innerHTML=`<div class="menu-display-days">${dayRows}</div><div class="menu-display-extras">${extraRows}</div>`;
  $('#menu-display').hidden=false;$('#menu-form').hidden=true;$('#menu-intro').hidden=true;
 }
+function menuFromForm(){
+ const days=Array(7).fill('');
+ $('#menu-days').querySelectorAll('textarea').forEach(input=>{days[Number(input.dataset.day)]=input.value});
+ return {week_start:menuKey(menuWeek),days,snacks:$('#menu-snacks').value,lunches:$('#menu-lunches').value,sweet_treats:$('#menu-sweet-treats').value};
+}
+function storedMenuDraft(week){
+ try{
+  const draft=JSON.parse(localStorage.getItem(MENU_DRAFT_PREFIX+week)||'null');
+  return draft?.week_start===week&&Array.isArray(draft.days)&&draft.days.length===7&&[...draft.days,draft.snacks,draft.lunches,draft.sweet_treats].every(value=>typeof value==='string')?draft:null;
+ }catch{return null}
+}
+function rememberMenuDraft(){
+ try{localStorage.setItem(MENU_DRAFT_PREFIX+menuKey(menuWeek),JSON.stringify(menuFromForm()));menuDraftStored=true}
+ catch{menuDraftStored=false}
+}
+function scheduleMenuSave(){
+ clearTimeout(menuSaveTimer);
+ $('#menu-status').textContent=menuDraftStored?'Draft kept on this device · Saving soon…':'Device draft storage is unavailable. Keep this page open until the menu saves.';
+ menuSaveTimer=setTimeout(()=>queueMenuSave().catch(()=>{}),800);
+}
+function queueMenuSave(){
+ if(!menuDirty||!menuWeek||$('#menu-days textarea')===null)return Promise.resolve(null);
+ clearTimeout(menuSaveTimer);
+ const menu=menuFromForm(),version=menuEditVersion,raw=JSON.stringify(menu);
+ $('#menu-status').textContent='Saving…';
+ const task=menuSavePromise.catch(()=>{}).then(()=>api('/api/weekly-menu',menu));
+ menuSavePromise=task;
+ task.then(()=>{
+  try{if(localStorage.getItem(MENU_DRAFT_PREFIX+menu.week_start)===raw)localStorage.removeItem(MENU_DRAFT_PREFIX+menu.week_start)}catch{}
+  if(menuWeek&&menuKey(menuWeek)===menu.week_start&&menuEditVersion===version){menuDirty=false;menuDraftStored=false;$('#menu-status').textContent='Saved automatically for both of you.'}
+ },error=>{
+  if(menuWeek&&menuKey(menuWeek)===menu.week_start&&menuEditVersion===version){
+   $('#menu-status').textContent=(error instanceof AccessRedirect?'Sign in again to sync. ':'Could not sync yet. ')+(menuDraftStored?'Your menu draft is kept on this device.':'Keep this page open and try saving again.');
+  }
+ });
+ return task;
+}
+function fillMenuForm(menu,week){
+ $('#menu-days').innerHTML=menuDayNames.map((name,day)=>{const date=new Date(week);date.setDate(date.getDate()+day);return `<label class="menu-day"><span>${name} <small>${date.toLocaleDateString(undefined,{month:'short',day:'numeric'})}</small></span><textarea data-day="${day}" maxlength="1000" rows="2" placeholder="Add this day's menu">${esc(menu.days[day])}</textarea></label>`}).join('');
+ $('#menu-snacks').value=menu.snacks;
+ $('#menu-lunches').value=menu.lunches;
+ $('#menu-sweet-treats').value=menu.sweet_treats;
+}
 async function openMenu(week=saturdayOf(new Date())){
- if(menuDirty&&!confirm('Leave without saving your weekly menu?'))return;
+ if(menuDirty&&!menuDraftStored&&!confirm('Leave without saving your weekly menu?'))return;
+ if(menuDirty)queueMenuSave().catch(()=>{});
  if($('#menu').hidden&&!show('menu'))return;
  document.querySelectorAll('[data-nav]').forEach(b=>{if(b.dataset.nav==='menu')b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
- menuWeek=week;menuDirty=false;$('#menu-status').textContent='Loading menu…';
+ menuWeek=week;menuDirty=false;menuDraftStored=false;const version=++menuEditVersion;$('#menu-status').textContent='Loading menu…';
  if(location.pathname==='/menu')history.replaceState(null,'',`/menu?week=${menuKey(week)}`);
  const end=new Date(week);end.setDate(end.getDate()+6);
  $('#menu-heading').textContent=`${week.toLocaleDateString(undefined,{month:'short',day:'numeric'})} – ${end.toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})}`;
  $('#menu-form').hidden=true;$('#menu-display').hidden=true;
+ const draft=storedMenuDraft(menuKey(week));
+ if(draft){
+  fillMenuForm(draft,week);menuDirty=true;menuDraftStored=true;
+  $('#menu-form').hidden=false;$('#menu-intro').hidden=false;
+  scheduleMenuSave();return;
+ }
  try{
   const menu=await api('/api/weekly-menu/'+menuKey(week));
-  if(menuKey(menuWeek)!==menu.week_start)return;
-  $('#menu-days').innerHTML=menuDayNames.map((name,day)=>{const date=new Date(week);date.setDate(date.getDate()+day);return `<label class="menu-day"><span>${name} <small>${date.toLocaleDateString(undefined,{month:'short',day:'numeric'})}</small></span><textarea data-day="${day}" maxlength="1000" rows="2" placeholder="Add this day's menu">${esc(menu.days[day])}</textarea></label>`}).join('');
-  $('#menu-snacks').value=menu.snacks;
-  $('#menu-lunches').value=menu.lunches;
-  $('#menu-sweet-treats').value=menu.sweet_treats;
+  if(menuEditVersion!==version)return;
+  fillMenuForm(menu,week);
   if(menuHasContent(menu))renderMenuDisplay(menu);
   else{$('#menu-form').hidden=false;$('#menu-intro').hidden=false}
   $('#menu-status').textContent='';
- }catch(error){$('#menu-status').textContent=error.message||'Could not load this menu.'}
+ }catch(error){if(menuEditVersion===version)$('#menu-status').textContent=error.message||'Could not load this menu.'}
 }
 $('#menu-edit').onclick=()=>{$('#menu-display').hidden=true;$('#menu-form').hidden=false;$('#menu-intro').hidden=false;$('#menu-status').textContent='';$('#menu-days textarea').focus()};
-$('#menu-form').addEventListener('input',()=>{menuDirty=true;$('#menu-status').textContent='Unsaved changes'});
+$('#menu-form').addEventListener('input',()=>{menuEditVersion++;menuDirty=true;rememberMenuDraft();scheduleMenuSave()});
 $('#menu-form').onsubmit=async event=>{
- event.preventDefault();const button=$('#menu-form button[type=submit]');button.disabled=true;$('#menu-status').textContent='Saving…';
- const days=Array(7).fill('');
- $('#menu-days').querySelectorAll('textarea').forEach(input=>{days[Number(input.dataset.day)]=input.value});
- const weekKey=menuKey(menuWeek);
- try{const saved=await api('/api/weekly-menu',{week_start:weekKey,days,snacks:$('#menu-snacks').value,lunches:$('#menu-lunches').value,sweet_treats:$('#menu-sweet-treats').value});if(menuKey(menuWeek)!==weekKey)return;menuDirty=false;if(menuHasContent(saved))renderMenuDisplay(saved);$('#menu-status').textContent='Saved for this week.'}
- catch(error){$('#menu-status').textContent=error.message||'Could not save the menu.'}
+ event.preventDefault();const button=$('#menu-form button[type=submit]');button.disabled=true;
+ const weekKey=menuKey(menuWeek), savedVersion=menuEditVersion;
+ try{
+  const saved=await queueMenuSave();
+  if(menuKey(menuWeek)!==weekKey)return;
+  if(menuEditVersion!==savedVersion)return;
+  const menu=saved||menuFromForm();if(menuHasContent(menu))renderMenuDisplay(menu);$('#menu-status').textContent='Saved for this week.';
+ }
+ catch{}
  finally{button.disabled=false}
 };
 $('#menu-prev').onclick=()=>{const week=new Date(menuWeek);week.setDate(week.getDate()-7);openMenu(week)};
@@ -366,7 +422,7 @@ $('#paste').addEventListener('input',()=>{dirty=true;rememberImportTextDraft('te
 $('#paste-chatgpt').addEventListener('input',()=>{dirty=true;rememberImportTextDraft('chatgpt')});
 document.addEventListener('visibilitychange',()=>{if(dirty&&recipeReadyToSave()){clearTimeout(recipeSaveTimer);queueRecipeSave().catch(()=>{})}});
 window.addEventListener('online',()=>{if(dirty&&recipeReadyToSave())queueRecipeSave().catch(()=>{})});
-window.addEventListener('beforeunload',e=>{if((dirty&&!recipeDraftStored)||menuDirty||groceryDraftDirty){e.preventDefault();e.returnValue=''}});
+window.addEventListener('beforeunload',e=>{if((dirty&&!recipeDraftStored)||(menuDirty&&!menuDraftStored)||groceryDraftDirty){e.preventDefault();e.returnValue=''}});
 window.addEventListener('pagehide',()=>{if(dirty&&recipeReadyToSave()){clearTimeout(recipeSaveTimer);queueRecipeSave().catch(()=>{})}});
 $('#show-trash').onclick=()=>{trash=!trash;$('#show-trash').textContent=trash?'Back to cookbook':'Trash';favorites=false;$('#search').value='';$('#tag').value='';render()};
 $('#recipe-photo').onchange=async e=>{
@@ -493,3 +549,10 @@ $('#import-images').onclick=async()=>{
  catch(error){message(error.name==='TimeoutError'?'Reading timed out. Try fewer photos at once. Your photos are still selected.':error.message);}
  finally{controls.forEach((c,i)=>c.disabled=states[i]);$('#import-images').disabled=!recipePages.length;}
 };
+
+function retryMenuSave(){if(menuDirty)queueMenuSave().catch(()=>{})}
+window.addEventListener('online',retryMenuSave);
+window.addEventListener('pagehide',retryMenuSave);
+document.addEventListener('visibilitychange',()=>{if(menuDirty)retryMenuSave()});
+setInterval(()=>{if(navigator.onLine&&!document.hidden)retryMenuSave()},15000);
+$('#site-update').onclick=()=>{if(typeof loadShellUpdate==='function')loadShellUpdate();else location.assign('/refresh')};

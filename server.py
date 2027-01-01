@@ -20,7 +20,7 @@ from urllib.parse import urlparse, unquote
 
 ROOT = Path(__file__).resolve().parent
 CATEGORIES = json.loads((ROOT / 'web/categories.json').read_text())
-SHELL_VERSION = 'recipe-shell-v34'
+SHELL_VERSION = 'recipe-shell-v35'
 
 def category_tags(tags):
     lookup = {name.casefold(): name for name in CATEGORIES}
@@ -212,6 +212,7 @@ class Handler(BaseHTTPRequestHandler):
             base = (ROOT / 'web').resolve()
             # Versioned shell paths bypass older cache-first service workers.
             aliases = {'/instagram': 'index.html', '/refresh': 'index.html', '/menu': 'index.html',
+                       '/app-v35.js': 'app.js', '/offline-v35.js': 'offline.js', '/style-v35.css': 'style.css',
                        '/app-v34.js': 'app.js', '/offline-v34.js': 'offline.js', '/style-v34.css': 'style.css',
                        '/app-v33.js': 'app.js', '/offline-v33.js': 'offline.js', '/style-v33.css': 'style.css',
                        '/app-v31.js': 'app.js', '/offline-v31.js': 'offline.js', '/style-v31.css': 'style.css',

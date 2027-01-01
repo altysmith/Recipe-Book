@@ -210,9 +210,9 @@ class RecipeTests(unittest.TestCase):
         self.assertIn('Instagram Reel',page)
         self.assertEqual(urlopen(self.url+'/refresh').read().decode(),urlopen(self.url+'/').read().decode())
         self.assertEqual(urlopen(self.url+'/menu').read().decode(),urlopen(self.url+'/').read().decode())
-        self.assertIn('/app-v34.js',page)
-        self.assertEqual(json.load(urlopen(self.url+'/api/site-version')), {'shell': 'recipe-shell-v34'})
-        for alias,original in (('/app-v34.js','/app.js'),('/offline-v34.js','/offline.js'),('/style-v34.css','/style.css')):
+        self.assertIn('/app-v35.js',page)
+        self.assertEqual(json.load(urlopen(self.url+'/api/site-version')), {'shell': 'recipe-shell-v35'})
+        for alias,original in (('/app-v35.js','/app.js'),('/offline-v35.js','/offline.js'),('/style-v35.css','/style.css')):
             self.assertEqual(urlopen(self.url+alias).read(),urlopen(self.url+original).read())
 
     def test_home_screen_metadata_and_icons_are_served(self):
@@ -239,7 +239,7 @@ class RecipeTests(unittest.TestCase):
 
     def test_shell_updates_from_network_without_caching_recipe_api(self):
         worker=urlopen(self.url+'/sw.js').read().decode()
-        self.assertIn("recipe-shell-v34",worker)
+        self.assertIn("recipe-shell-v35",worker)
         self.assertIn("'/menu'",worker)
         self.assertNotIn("'/refresh'",worker)
         self.assertIn('await fetch(event.request',worker)

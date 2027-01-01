@@ -1,5 +1,5 @@
-const SHELL='recipe-shell-v34';
-const FILES=['/','/instagram','/menu','/style-v34.css','/app-v34.js','/offline-v34.js','/categories.json','/assets/turkey.png','/manifest.webmanifest','/apple-touch-icon.png','/icon-192.png','/icon-512.png'];
+const SHELL='recipe-shell-v35';
+const FILES=['/','/instagram','/menu','/style-v35.css','/app-v35.js','/offline-v35.js','/categories.json','/assets/turkey.png','/manifest.webmanifest','/apple-touch-icon.png','/icon-192.png','/icon-512.png'];
 self.addEventListener('install',event=>event.waitUntil((async()=>{
  const cache=await caches.open(SHELL);await cache.addAll(FILES);await self.skipWaiting();
 })()));
