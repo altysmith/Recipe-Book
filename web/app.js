@@ -8,12 +8,12 @@ const RECIPE_TEXT_DRAFT_KEY='recipe-text-draft-v1';
 let recipeSaveTimer=null, recipeSavePromise=Promise.resolve(), recipeEditVersion=0, recipeSavedVersion=0;
 let recipeEditorToken=0, recipeDraftStored=false;
 const recipeDraftOwner=crypto.randomUUID();
-const APP_VERSION='recipe-shell-v35';
-$('#site-version').textContent='Website v35 · January 1, 2027';
+const APP_VERSION='recipe-shell-v36';
+$('#site-version').textContent='Website v36 · January 1, 2027';
 $('#site-version').dataset.version=APP_VERSION;
-const MENU_DRAFT_PREFIX='weekly-menu-draft-v1:';
+const MENU_DRAFT_PREFIX='weekly-menu-draft-v2:';
 let menuWeek=null, menuDirty=false, menuEditVersion=0, menuDraftStored=false;
-let menuSaveTimer=null, menuSavePromise=Promise.resolve();
+let menuSaveTimer=null, menuSavePromise=Promise.resolve(), menuDraftPatch=null;
 let groceryItems=[], groceryBusy=false, groceryDraftDirty=false;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function message(text){const inEditor=!$('#editor').hidden;$('#status').textContent=inEditor?'':text;$('#import-status').textContent=inEditor?text:''}
@@ -216,7 +216,8 @@ function editor(r={}){if(!r.id&&!r.import){const draft=storedRecipeDraft();if(dr
 async function extract(body){message('Reading your recipe…');$('#extract').disabled=true;$('#extract-chatgpt').disabled=true;$('#pdf').disabled=true;try{const r=await api('/api/import',body);dirty=false;if(body.text)clearImportTextDraft();editor(r);message('Draft ready. Check the title, line breaks, ingredients, and directions. Changes save automatically.')}catch(e){message(e.message)}finally{$('#extract').disabled=false;$('#extract-chatgpt').disabled=false;$('#pdf').disabled=false}}
 $('#add').onclick=()=>editor();$('.brand').onclick=e=>{e.preventDefault();show('library')};$('#cancel').onclick=()=>show('library');$('#search').oninput=render;$('#sort').onchange=render;$('#tag').onchange=render;$('#favorites').onclick=()=>{favorites=!favorites;$('#favorites').setAttribute('aria-pressed',favorites);render()};$('#extract').onclick=()=>{if(!$('#paste').value.trim()){message('Paste your recipe text first.');$('#paste').focus();return}extract({text:$('#paste').value})};$('#extract-chatgpt').onclick=()=>{if(!$('#paste-chatgpt').value.trim()){message('Paste the ChatGPT recipe first.');$('#paste-chatgpt').focus();return}extract({text:$('#paste-chatgpt').value})};$('#pdf').onchange=async e=>{const file=e.target.files[0];if(!file)return;if(file.size>10_000_000){message('Choose a PDF smaller than 10 MB.');return}const reader=new FileReader();reader.onload=()=>extract({pdf:reader.result.split(',')[1]});reader.onerror=()=>message('Could not read this file.');reader.readAsDataURL(file)};
 form.onsubmit=async e=>{e.preventDefault();clearTimeout(recipeSaveTimer);$('#save').disabled=true;const version=recipeEditVersion;try{const saved=await queueRecipeSave();if(saved&&version===recipeEditVersion){dirty=false;clearRecipeDraft(recipeEditorToken);detail(saved.id);message('Recipe saved to your recipe book.')}else if(saved)scheduleRecipeSave()}catch(error){$('#recipe-save-status').textContent=error.message+' Your draft is kept on this device.'}finally{$('#save').disabled=false}};
-load().then(()=>{if(location.pathname==='/instagram'){editor();chooseImportMethod('video')}else if(location.pathname==='/menu'||refreshView==='menu')openMenu(menuWeekFromUrl()||saturdayOf(new Date()));else if(refreshView==='groceries')openGroceries()}).catch(e=>message('Could not load the recipe book: '+e.message)).finally(()=>{if(location.pathname==='/refresh'){const week=refreshView==='menu'?menuWeekFromUrl():null;history.replaceState(null,'',refreshView==='menu'?'/menu'+(week?`?week=${menuKey(week)}`:''):'/')}});
+migrateLegacyMenuDrafts();
+load().then(()=>{if(location.pathname==='/instagram'){editor();chooseImportMethod('video')}else if(location.pathname==='/menu'||refreshView==='menu')openMenu(menuWeekFromUrl()||sundayOf(new Date()));else if(refreshView==='groceries')openGroceries()}).catch(e=>message('Could not load the recipe book: '+e.message)).finally(()=>{if(location.pathname==='/refresh'){const week=refreshView==='menu'?menuWeekFromUrl():null;history.replaceState(null,'',refreshView==='menu'?'/menu'+(week?`?week=${menuKey(week)}`:''):'/')}});
 if(document.modelContext?.registerTool){
  const lifecycle=new AbortController();
  const register=tool=>{try{Promise.resolve(document.modelContext.registerTool(tool,{signal:lifecycle.signal})).catch(()=>{})}catch{}};
@@ -234,7 +235,7 @@ function renderFilterState(count){
  $('.recipes-heading').textContent=trash?'Trash':'All recipes';
  $('#filter-summary').textContent=count+' '+(count===1?'recipe':'recipes')+(trash?' in Trash':'')+(favorites?' · Favorites':'')+(tag?' · '+tag:'')+(query?' · Search: “'+query+'”':'');
 }
-const menuDayNames=['Saturday','Sunday','Monday','Tuesday','Wednesday','Thursday','Friday'];
+const menuDayNames=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 function renderGroceries(){
  const remaining=groceryItems.filter(item=>!item.checked).length;
  $('#grocery-count').textContent=`${remaining} to buy · ${groceryItems.length} total`;
@@ -275,14 +276,14 @@ $('#grocery-reset').onclick=()=>{if(groceryItems.length&&confirm('Start a new gr
 $('#grocery-link').onclick=()=>openGroceries();
 window.setInterval(()=>{if(!$('#groceries').hidden&&document.visibilityState==='visible'&&navigator.onLine)refreshGroceries()},15000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!$('#groceries').hidden)refreshGroceries()});
-function saturdayOf(date){const day=new Date(date.getFullYear(),date.getMonth(),date.getDate());day.setDate(day.getDate()-(day.getDay()+1)%7);return day}
+function sundayOf(date){const day=new Date(date.getFullYear(),date.getMonth(),date.getDate());day.setDate(day.getDate()-day.getDay());return day}
 function menuKey(date){return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`}
 function menuWeekFromUrl(){
  const key=new URLSearchParams(location.search).get('week');
  if(!/^\d{4}-\d{2}-\d{2}$/.test(key||''))return null;
  const [year,month,day]=key.split('-').map(Number);
  const week=new Date(year,month-1,day);
- return menuKey(week)===key&&week.getDay()===6?week:null;
+ return menuKey(week)===key?sundayOf(week):null;
 }
 function menuHasContent(menu){return [...menu.days,menu.snacks,menu.lunches,menu.sweet_treats].some(value=>value.trim())}
 function renderMenuDisplay(menu){
@@ -300,13 +301,41 @@ function renderMenuDisplay(menu){
 function menuFromForm(){
  const days=Array(7).fill('');
  $('#menu-days').querySelectorAll('textarea').forEach(input=>{days[Number(input.dataset.day)]=input.value});
- return {week_start:menuKey(menuWeek),days,snacks:$('#menu-snacks').value,lunches:$('#menu-lunches').value,sweet_treats:$('#menu-sweet-treats').value};
+ return {week_start:menuKey(menuWeek),days,snacks:$('#menu-snacks').value,lunches:$('#menu-lunches').value,sweet_treats:$('#menu-sweet-treats').value,...(menuDraftPatch?{changed_days:[...menuDraftPatch.changed_days],changed_extras:[...menuDraftPatch.changed_extras]}:{})};
 }
 function storedMenuDraft(week){
  try{
   const draft=JSON.parse(localStorage.getItem(MENU_DRAFT_PREFIX+week)||'null');
   return draft?.week_start===week&&Array.isArray(draft.days)&&draft.days.length===7&&[...draft.days,draft.snacks,draft.lunches,draft.sweet_treats].every(value=>typeof value==='string')?draft:null;
  }catch{return null}
+}
+function migrateLegacyMenuDrafts(){
+ const oldPrefix='weekly-menu-draft-v1:',pending=new Map(),originals=[];
+ try{
+  for(let index=0;index<localStorage.length;index++){
+   const key=localStorage.key(index);
+   if(!key?.startsWith(oldPrefix))continue;
+   const raw=localStorage.getItem(key);let draft;try{draft=JSON.parse(raw)}catch{continue}
+   const stamp=key.slice(oldPrefix.length),parts=stamp.split('-').map(Number);
+   const saturday=new Date(parts[0],parts[1]-1,parts[2]);
+   if(menuKey(saturday)!==stamp||saturday.getDay()!==6||draft?.week_start!==stamp||!Array.isArray(draft.days)||draft.days.length!==7||![...draft.days,draft.snacks,draft.lunches,draft.sweet_treats].every(value=>typeof value==='string'))continue;
+   originals.push({key,raw});
+   const following=new Date(saturday);following.setDate(following.getDate()+1);
+   for(const [week,indices,sourceIndices,extras] of [[sundayOf(saturday),[6],[0],false],[following,[0,1,2,3,4,5],[1,2,3,4,5,6],true]]){
+    const weekKey=menuKey(week);
+    if(!pending.has(weekKey)){
+     const existing=storedMenuDraft(weekKey);
+     pending.set(weekKey,existing?{...existing,changed_days:existing.changed_days||[0,1,2,3,4,5,6],changed_extras:existing.changed_days?existing.changed_extras||[]:['snacks','lunches','sweet_treats']}:{week_start:weekKey,days:Array(7).fill(''),snacks:'',lunches:'',sweet_treats:'',changed_days:[],changed_extras:[]});
+    }
+    const target=pending.get(weekKey);
+    indices.forEach((day,i)=>{if(!target.changed_days.includes(day)){target.days[day]=draft.days[sourceIndices[i]];target.changed_days.push(day)}});
+    if(extras)for(const field of ['snacks','lunches','sweet_treats'])if(!target.changed_extras.includes(field)){target[field]=draft[field];target.changed_extras.push(field)}
+   }
+  }
+  // Persist both sides of every old week before removing any original draft.
+  for(const [week,draft] of pending)localStorage.setItem(MENU_DRAFT_PREFIX+week,JSON.stringify(draft));
+  for(const {key,raw} of originals)if(localStorage.getItem(key)===raw)localStorage.removeItem(key);
+ }catch{message('Some menu drafts could not be updated. Their original copies are still on this device.')}
 }
 function rememberMenuDraft(){
  try{localStorage.setItem(MENU_DRAFT_PREFIX+menuKey(menuWeek),JSON.stringify(menuFromForm()));menuDraftStored=true}
@@ -324,9 +353,9 @@ function queueMenuSave(){
  $('#menu-status').textContent='Saving…';
  const task=menuSavePromise.catch(()=>{}).then(()=>api('/api/weekly-menu',menu));
  menuSavePromise=task;
- task.then(()=>{
+ task.then(saved=>{
   try{if(localStorage.getItem(MENU_DRAFT_PREFIX+menu.week_start)===raw)localStorage.removeItem(MENU_DRAFT_PREFIX+menu.week_start)}catch{}
-  if(menuWeek&&menuKey(menuWeek)===menu.week_start&&menuEditVersion===version){menuDirty=false;menuDraftStored=false;$('#menu-status').textContent='Saved automatically for both of you.'}
+  if(menuWeek&&menuKey(menuWeek)===menu.week_start&&menuEditVersion===version){if(menuDraftPatch)fillMenuForm(saved,menuWeek);menuDraftPatch=null;menuDirty=false;menuDraftStored=false;$('#menu-status').textContent='Saved automatically for both of you.'}
  },error=>{
   if(menuWeek&&menuKey(menuWeek)===menu.week_start&&menuEditVersion===version){
    $('#menu-status').textContent=(error instanceof AccessRedirect?'Sign in again to sync. ':'Could not sync yet. ')+(menuDraftStored?'Your menu draft is kept on this device.':'Keep this page open and try saving again.');
@@ -340,12 +369,14 @@ function fillMenuForm(menu,week){
  $('#menu-lunches').value=menu.lunches;
  $('#menu-sweet-treats').value=menu.sweet_treats;
 }
-async function openMenu(week=saturdayOf(new Date())){
+async function openMenu(week=sundayOf(new Date())){
+ week=sundayOf(week);
  if(menuDirty&&!menuDraftStored&&!confirm('Leave without saving your weekly menu?'))return;
  if(menuDirty)queueMenuSave().catch(()=>{});
  if($('#menu').hidden&&!show('menu'))return;
  document.querySelectorAll('[data-nav]').forEach(b=>{if(b.dataset.nav==='menu')b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
- menuWeek=week;menuDirty=false;menuDraftStored=false;const version=++menuEditVersion;$('#menu-status').textContent='Loading menu…';
+ menuWeek=week;menuDirty=false;menuDraftStored=false;menuDraftPatch=null;const version=++menuEditVersion;
+ $('#menu').dataset.week=menuKey(week);$('#menu-status').textContent='Loading menu…';
  if(location.pathname==='/menu')history.replaceState(null,'',`/menu?week=${menuKey(week)}`);
  const end=new Date(week);end.setDate(end.getDate()+6);
  $('#menu-heading').textContent=`${week.toLocaleDateString(undefined,{month:'short',day:'numeric'})} – ${end.toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})}`;
@@ -353,6 +384,7 @@ async function openMenu(week=saturdayOf(new Date())){
  const draft=storedMenuDraft(menuKey(week));
  if(draft){
   fillMenuForm(draft,week);menuDirty=true;menuDraftStored=true;
+  if(draft.changed_days)menuDraftPatch={changed_days:[...draft.changed_days],changed_extras:[...(draft.changed_extras||[])]};
   $('#menu-form').hidden=false;$('#menu-intro').hidden=false;
   scheduleMenuSave();return;
  }
@@ -366,7 +398,7 @@ async function openMenu(week=saturdayOf(new Date())){
  }catch(error){if(menuEditVersion===version)$('#menu-status').textContent=error.message||'Could not load this menu.'}
 }
 $('#menu-edit').onclick=()=>{$('#menu-display').hidden=true;$('#menu-form').hidden=false;$('#menu-intro').hidden=false;$('#menu-status').textContent='';$('#menu-days textarea').focus()};
-$('#menu-form').addEventListener('input',()=>{menuEditVersion++;menuDirty=true;rememberMenuDraft();scheduleMenuSave()});
+$('#menu-form').addEventListener('input',event=>{menuEditVersion++;menuDirty=true;if(menuDraftPatch){if(event.target.dataset.day!==undefined){const day=Number(event.target.dataset.day);if(!menuDraftPatch.changed_days.includes(day))menuDraftPatch.changed_days.push(day)}else{const field=event.target.id.replace('menu-','').replaceAll('-','_');if(!menuDraftPatch.changed_extras.includes(field))menuDraftPatch.changed_extras.push(field)}}rememberMenuDraft();scheduleMenuSave()});
 $('#menu-form').onsubmit=async event=>{
  event.preventDefault();const button=$('#menu-form button[type=submit]');button.disabled=true;
  const weekKey=menuKey(menuWeek), savedVersion=menuEditVersion;
@@ -381,7 +413,7 @@ $('#menu-form').onsubmit=async event=>{
 };
 $('#menu-prev').onclick=()=>{const week=new Date(menuWeek);week.setDate(week.getDate()-7);openMenu(week)};
 $('#menu-next').onclick=()=>{const week=new Date(menuWeek);week.setDate(week.getDate()+7);openMenu(week)};
-$('#menu-today').onclick=()=>openMenu(saturdayOf(new Date()));
+$('#menu-today').onclick=()=>openMenu(sundayOf(new Date()));
 $('#menu-link').onclick=()=>openMenu();
 $('#clear-filters').onclick=()=>{favorites=false;$('#tag').value='';$('#search').value='';render();$('#search').focus()};
 document.querySelectorAll('[data-nav]').forEach(b=>b.onclick=()=>{

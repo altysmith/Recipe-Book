@@ -19,7 +19,7 @@ const {chromium} = require('playwright');
   }
   browser=await chromium.launch({headless:true,channel:'msedge'});
   const context=await browser.newContext({serviceWorkers:'block'});
-  await context.route('**/offline-v35.js',route=>route.fulfill({status:200,contentType:'text/javascript',body:'window.offlineShellReady=Promise.resolve();'}));
+  await context.route('**/offline-v36.js',route=>route.fulfill({status:200,contentType:'text/javascript',body:'window.offlineShellReady=Promise.resolve();'}));
   const testedWeeks=[];
   for(const width of [390,1440]){
    const page=await context.newPage();await page.setViewportSize({width,height:844});

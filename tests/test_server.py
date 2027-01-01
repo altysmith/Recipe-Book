@@ -54,6 +54,52 @@ class RecipeTests(unittest.TestCase):
                 restored.deserialize(archive.read('recipes.sqlite3'))
                 self.assertEqual(restored.execute('SELECT count(*) FROM weekly_menus').fetchone()[0], 1)
 
+    def test_sunday_menu_keeps_january_second_with_current_week(self):
+        old = []
+        for key in ('2026-12-26', '2027-01-02', '2027-01-09'):
+            week = server.date.fromisoformat(key)
+            old.append(self.post('/api/weekly-menu', {
+                'week_start': key, 'days': [(week + server.timedelta(days=i)).isoformat() for i in range(7)],
+                'snacks': key + ' snacks', 'lunches': key + ' lunches', 'sweet_treats': key + ' treats'}))
+        with server.connect() as db:
+            before = db.execute('SELECT * FROM weekly_menus ORDER BY week_start').fetchall()
+        current = json.load(urlopen(self.url+'/api/weekly-menu/2026-12-27'))
+        following = json.load(urlopen(self.url+'/api/weekly-menu/2027-01-03'))
+        self.assertEqual(current['days'], old[0]['days'][1:] + ['2027-01-02'])
+        self.assertEqual(following['days'], old[1]['days'][1:] + ['2027-01-09'])
+        self.assertEqual(current['snacks'], old[0]['snacks'])
+        self.assertEqual(following['snacks'], old[1]['snacks'])
+        with server.connect() as db:
+            self.assertEqual(db.execute('SELECT * FROM weekly_menus ORDER BY week_start').fetchall(), before)
+        current['days'] = ['Current '+str(i) for i in range(7)]
+        self.assertEqual(self.post('/api/weekly-menu', current), current)
+        self.assertEqual(json.load(urlopen(self.url+'/api/weekly-menu/2027-01-03')), following)
+        following['days'] = ['Next '+str(i) for i in range(7)]
+        self.assertEqual(self.post('/api/weekly-menu', following), following)
+        self.assertEqual(json.load(urlopen(self.url+'/api/weekly-menu/2026-12-27')), current)
+        legacy = json.load(urlopen(self.url+'/api/weekly-menu/2027-01-02'))
+        self.assertEqual(legacy['days'], ['Current 6'] + following['days'][:6])
+        self.assertEqual(json.load(urlopen(self.url+'/api/weekly-menu/2027-01-09'))['days'], ['Next 6'] + old[2]['days'][1:])
+        with zipfile.ZipFile(io.BytesIO(urlopen(self.url+'/api/backup').read())) as archive:
+            with closing(sqlite3.connect(':memory:')) as restored:
+                restored.deserialize(archive.read('recipes.sqlite3'))
+                self.assertEqual(server.load_weekly_menu(restored, server.date(2027,1,3)), following)
+
+    def test_recovered_saturday_draft_preserves_unknown_days_and_extras(self):
+        original = self.post('/api/weekly-menu', {'week_start':'2026-12-27',
+            'days':['Saved '+str(i) for i in range(7)], 'snacks':'Saved snacks', 'lunches':'Saved lunches'})
+        patch = {'week_start':'2026-12-27', 'days':['']*6+['Recovered Saturday'],
+                 'changed_days':[6], 'changed_extras':[]}
+        saved = self.post('/api/weekly-menu', patch)
+        self.assertEqual(saved['days'], original['days'][:6]+['Recovered Saturday'])
+        self.assertEqual(saved['snacks'], 'Saved snacks')
+        patch.update(snacks='New snacks', changed_extras=['snacks'])
+        saved = self.post('/api/weekly-menu', patch)
+        self.assertEqual(saved['snacks'], 'New snacks')
+        self.assertEqual(saved['lunches'], 'Saved lunches')
+        for change in ({'changed_days':[-1]}, {'changed_days':[True]}, {'changed_extras':['invalid']}):
+            with self.assertRaises(HTTPError): self.post('/api/weekly-menu', {**patch, **change})
+
     def test_bulk_groceries_split_lines_and_append_atomically(self):
         items = self.post('/api/groceries', {'action':'add','text':' Milk\n\nEggs  \r\n Pasta '})
         self.assertEqual([item['text'] for item in items], ['Milk','Eggs','Pasta'])
@@ -210,9 +256,9 @@ class RecipeTests(unittest.TestCase):
         self.assertIn('Instagram Reel',page)
         self.assertEqual(urlopen(self.url+'/refresh').read().decode(),urlopen(self.url+'/').read().decode())
         self.assertEqual(urlopen(self.url+'/menu').read().decode(),urlopen(self.url+'/').read().decode())
-        self.assertIn('/app-v35.js',page)
-        self.assertEqual(json.load(urlopen(self.url+'/api/site-version')), {'shell': 'recipe-shell-v35'})
-        for alias,original in (('/app-v35.js','/app.js'),('/offline-v35.js','/offline.js'),('/style-v35.css','/style.css')):
+        self.assertIn('/app-v36.js',page)
+        self.assertEqual(json.load(urlopen(self.url+'/api/site-version')), {'shell': 'recipe-shell-v36'})
+        for alias,original in (('/app-v36.js','/app.js'),('/offline-v36.js','/offline.js'),('/style-v36.css','/style.css')):
             self.assertEqual(urlopen(self.url+alias).read(),urlopen(self.url+original).read())
 
     def test_home_screen_metadata_and_icons_are_served(self):
@@ -239,7 +285,7 @@ class RecipeTests(unittest.TestCase):
 
     def test_shell_updates_from_network_without_caching_recipe_api(self):
         worker=urlopen(self.url+'/sw.js').read().decode()
-        self.assertIn("recipe-shell-v35",worker)
+        self.assertIn("recipe-shell-v36",worker)
         self.assertIn("'/menu'",worker)
         self.assertNotIn("'/refresh'",worker)
         self.assertIn('await fetch(event.request',worker)

@@ -1,6 +1,6 @@
 """Local recipe book. Run python server.py; data stays in user_data."""
 import argparse
-from datetime import date
+from datetime import date, timedelta
 from contextlib import contextmanager
 import base64
 import io
@@ -20,7 +20,7 @@ from urllib.parse import urlparse, unquote
 
 ROOT = Path(__file__).resolve().parent
 CATEGORIES = json.loads((ROOT / 'web/categories.json').read_text())
-SHELL_VERSION = 'recipe-shell-v35'
+SHELL_VERSION = 'recipe-shell-v36'
 
 def category_tags(tags):
     lookup = {name.casefold(): name for name in CATEGORIES}
@@ -51,6 +51,50 @@ def connect():
 
 def prune_expired_groceries(db):
     db.execute("DELETE FROM grocery_items WHERE checked=1 AND checked_at <= datetime('now', '-24 hours')")
+
+MENU_EXTRAS = ('snacks', 'lunches', 'sweet_treats')
+
+def empty_menu(week):
+    return {'week_start': week.isoformat(), 'days': [''] * 7, **dict.fromkeys(MENU_EXTRAS, '')}
+
+def stored_menu(db, week):
+    row = db.execute('SELECT document_json FROM weekly_menus WHERE week_start=?', (week.isoformat(),)).fetchone()
+    return json.loads(row[0]) if row else empty_menu(week)
+
+def load_weekly_menu(db, week):
+    # Keep existing Saturday records intact so older open pages and rollback
+    # still work. Sunday views join meals by their actual calendar dates.
+    if week.weekday() == 5:
+        return stored_menu(db, week)
+    previous = stored_menu(db, week - timedelta(days=1))
+    following = stored_menu(db, week + timedelta(days=6))
+    return {'week_start': week.isoformat(), 'days': previous['days'][1:] + following['days'][:1],
+            **{field: previous[field] for field in MENU_EXTRAS}}
+
+def write_stored_menu(db, menu):
+    db.execute('INSERT INTO weekly_menus(week_start,document_json) VALUES(?,?) ON CONFLICT(week_start) DO UPDATE SET document_json=excluded.document_json,updated_at=CURRENT_TIMESTAMP',
+               (menu['week_start'], json.dumps(menu, ensure_ascii=False)))
+
+def save_weekly_menu(db, menu, changed_days=None, changed_extras=None):
+    week = date.fromisoformat(menu['week_start'])
+    if changed_days is not None:
+        merged = load_weekly_menu(db, week)
+        for day in changed_days:
+            merged['days'][day] = menu['days'][day]
+        merged.update({field: menu[field] for field in (MENU_EXTRAS if changed_extras is None else changed_extras)})
+        menu = merged
+    if week.weekday() == 5:
+        write_stored_menu(db, menu)
+    else:
+        previous = stored_menu(db, week - timedelta(days=1))
+        following = stored_menu(db, week + timedelta(days=6))
+        previous['days'][1:] = menu['days'][:6]
+        previous.update({field: menu[field] for field in MENU_EXTRAS})
+        following['days'][0] = menu['days'][6]
+        write_stored_menu(db, previous)
+        if menu['days'][6] or db.execute('SELECT 1 FROM weekly_menus WHERE week_start=?', (following['week_start'],)).fetchone():
+            write_stored_menu(db, following)
+    return menu
 
 def prune_groceries_periodically():
     while True:
@@ -151,12 +195,12 @@ class Handler(BaseHTTPRequestHandler):
         if menu_match:
             try:
                 week = date.fromisoformat(menu_match.group(1))
-                if week.weekday() != 5: raise ValueError()
+                if week.weekday() not in (5, 6): raise ValueError()
             except ValueError:
-                return self.respond({'error': 'Choose a Saturday to start the week.'}, 400)
+                return self.respond({'error': 'Choose a Sunday to start the week.'}, 400)
             with connect() as db:
-                row = db.execute('SELECT document_json FROM weekly_menus WHERE week_start=?', (week.isoformat(),)).fetchone()
-            return self.respond(json.loads(row[0]) if row else {'week_start': week.isoformat(), 'days': ['' for _ in range(7)], 'snacks': '', 'lunches': '', 'sweet_treats': ''})
+                menu = load_weekly_menu(db, week)
+            return self.respond(menu)
         match = re.fullmatch(r'/api/import-video/jobs/([A-Za-z0-9_-]{20,64})', path)
         if match:
             from video_jobs import get
@@ -212,6 +256,7 @@ class Handler(BaseHTTPRequestHandler):
             base = (ROOT / 'web').resolve()
             # Versioned shell paths bypass older cache-first service workers.
             aliases = {'/instagram': 'index.html', '/refresh': 'index.html', '/menu': 'index.html',
+                       '/app-v36.js': 'app.js', '/offline-v36.js': 'offline.js', '/style-v36.css': 'style.css',
                        '/app-v35.js': 'app.js', '/offline-v35.js': 'offline.js', '/style-v35.css': 'style.css',
                        '/app-v34.js': 'app.js', '/offline-v34.js': 'offline.js', '/style-v34.css': 'style.css',
                        '/app-v33.js': 'app.js', '/offline-v33.js': 'offline.js', '/style-v33.css': 'style.css',
@@ -359,7 +404,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/api/weekly-menu':
                 if not isinstance(body, dict): raise ValueError('Invalid menu.')
                 week = date.fromisoformat(body.get('week_start', ''))
-                if week.weekday() != 5: raise ValueError('Choose a Saturday to start the week.')
+                if week.weekday() not in (5, 6): raise ValueError('Choose a Sunday to start the week.')
                 days = body.get('days')
                 if not isinstance(days, list) or len(days) != 7 or any(not isinstance(day, str) or len(day) > 1000 for day in days):
                     raise ValueError('Enter up to 1,000 characters per day.')
@@ -370,8 +415,15 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError('Keep each extra list under 2,000 characters.')
                     extras[field] = value.strip()
                 menu = {'week_start': week.isoformat(), 'days': [day.strip() for day in days], **extras}
+                changed_days = body.get('changed_days')
+                changed_extras = body.get('changed_extras')
+                if changed_days is not None and (not isinstance(changed_days, list) or any(type(day) is not int or day not in range(7) for day in changed_days)):
+                    raise ValueError('Invalid menu draft days.')
+                if changed_extras is not None and (not isinstance(changed_extras, list) or any(field not in MENU_EXTRAS for field in changed_extras)):
+                    raise ValueError('Invalid menu draft extras.')
                 with connect() as db:
-                    db.execute('INSERT INTO weekly_menus(week_start,document_json) VALUES(?,?) ON CONFLICT(week_start) DO UPDATE SET document_json=excluded.document_json,updated_at=CURRENT_TIMESTAMP', (week.isoformat(), json.dumps(menu, ensure_ascii=False)))
+                    db.execute('BEGIN IMMEDIATE')
+                    menu = save_weekly_menu(db, menu, changed_days, changed_extras)
                 return self.respond(menu)
             self.respond({'error': 'Not found'}, 404)
         except (ValueError, TypeError, KeyError) as error:
